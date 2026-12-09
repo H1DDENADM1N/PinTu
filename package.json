@@ -1,0 +1,35 @@
+{
+  "name": "pintu",
+  "private": true,
+  "version": "0.0.1",
+  "type": "module",
+  "description": "LeaferJS 本地图片拼接工具",
+  "license": "GPL-3.0-only",
+  "author": "H1DDENADM1N",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/H1DDENADM1N/PinTu.git"
+  },
+  "homepage": "https://github.com/H1DDENADM1N/PinTu#readme",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc --noEmit && vite build",
+    "build:single": "vite build --mode single",
+    "preview": "vite preview --port 4173",
+    "test": "vitest run",
+    "test:watch": "vitest"
+  },
+  "dependencies": {
+    "leafer-ui": "2.3.5"
+  },
+  "pnpm": {
+    "onlyBuiltDependencies": ["esbuild"]
+  },
+  "devDependencies": {
+    "jsdom": "^25.0.1",
+    "typescript": "^5.7.2",
+    "vite": "^6.0.7",
+    "vite-plugin-singlefile": "^2.1.0",
+    "vitest": "^2.1.8"
+  }
+}
