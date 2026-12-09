@@ -153,6 +153,27 @@ export function canvasToBlob(
   });
 }
 
+/** 剪贴板写入：浏览器只接受 image/png，JPG/WebP 会被拒绝（Type not supported for write），
+ *  所以统一在写入前把画布重编码成 PNG。 */
+export async function copyCanvasToClipboard(canvas: HTMLCanvasElement): Promise<void> {
+  const clip = navigator.clipboard as Clipboard | undefined;
+  if (typeof ClipboardItem === 'undefined' || typeof clip?.write !== 'function') {
+    throw new Error('当前浏览器不支持写入图片剪贴板，请改用「导出」');
+  }
+  const blob = await canvasToBlob(canvas, 'png', 1);
+  try {
+    await clip.write([new ClipboardItem({ 'image/png': blob })]);
+  } catch (first) {
+    // Safari 要求值是 promise，再试一次这种写法
+    try {
+      await clip.write([new ClipboardItem({ 'image/png': Promise.resolve(blob) })]);
+    } catch {
+      const msg = (first as Error | undefined)?.message;
+      throw new Error(msg ? `复制失败：${msg}` : '复制失败：浏览器拒绝了剪贴板写入');
+    }
+  }
+}
+
 interface SavePickerWindow extends Window {
   showSaveFilePicker?: (opts: {
     suggestedName?: string;

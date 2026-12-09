@@ -1,7 +1,7 @@
 {
   "name": "pintu",
   "private": true,
-  "version": "0.0.1",
+  "version": "0.0.2",
   "type": "module",
   "description": "LeaferJS 本地图片拼接工具",
   "license": "GPL-3.0-only",

@@ -295,6 +295,15 @@ select {
   background: transparent;
 }
 
+/* 图标型链接（GitHub 等）：外壳沿用 .icon-btn，只补链接特有的样式 */
+.icon-btn--link {
+  text-decoration: none;
+}
+.icon-btn--link:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+
 /* ── 分段控件 ─────────────────────────────────────────────────── */
 
 .seg {

@@ -2,6 +2,7 @@ import { computeExportBounds } from '../core/exportPlan';
 import type { Doc } from '../core/types';
 import {
   canvasToBlob,
+  copyCanvasToClipboard,
   renderDoc,
   saveBlob,
   suggestedName,
@@ -11,6 +12,12 @@ import {
 import { button, fmtBytes, h, hint, openModal, row, section, segmented, slider, toast } from './kit';
 
 type BgChoice = 'canvas' | 'white' | 'transparent';
+
+/** 预览与预估共用的中间渲染上限：太小估不准，太慢拖滑条会卡 */
+const PROBE_MAX = 1040;
+/** 预览显示宽度上限 */
+const PREVIEW_WIDTH = 520;
+
 
 export function openExportDialog(doc: Doc): void {
   const modal = openModal({
@@ -57,7 +64,7 @@ export function openExportDialog(doc: Doc): void {
       state.name = swapExt(state.name, v);
       nameInput.value = state.name;
       qualityRow.style.display = v === 'png' ? 'none' : '';
-      schedule();
+      requestEstimate();
     },
   );
 
@@ -71,7 +78,7 @@ export function openExportDialog(doc: Doc): void {
     '1',
     (v) => {
       state.scale = Number(v);
-      schedule();
+      requestEstimate();
     },
   );
 
@@ -88,7 +95,7 @@ export function openExportDialog(doc: Doc): void {
     const v = Math.max(0.1, Math.min(6, Number(customScale.value) || 1));
     state.scale = v;
     scaleSeg.setValue('' as never);
-    schedule();
+    requestEstimate();
   });
 
   const quality = slider({
@@ -98,12 +105,19 @@ export function openExportDialog(doc: Doc): void {
     step: 0.01,
     value: state.quality,
     format: (v) => `${Math.round(v * 100)}%`,
+    // 拖动过程中就要跟着变，不能等松手（change）才算
+    onInput: (v) => {
+      state.quality = v;
+      requestEstimate();
+    },
     onCommit: (v) => {
       state.quality = v;
-      schedule();
+      requestEstimate();
     },
   });
   const qualityRow = h('div', { class: 'field' }, quality);
+  // PNG 无损，质量对它没有意义（开着滑条会让人以为「拖了没反应」）
+  qualityRow.style.display = state.format === 'png' ? 'none' : '';
 
   const bgSeg = segmented(
     [
@@ -114,7 +128,7 @@ export function openExportDialog(doc: Doc): void {
     state.bg,
     (v) => {
       state.bg = v as BgChoice;
-      schedule();
+      requestRender();
     },
   );
 
@@ -149,14 +163,36 @@ export function openExportDialog(doc: Doc): void {
   } });
   modal.footer.append(copyBtn, exportBtn);
 
+  /** 每次状态变更自增，用来丢弃过期结果 */
   let token = 0;
-  let timer = 0;
+  let renderTimer = 0;
+  let encodeTimer = 0;
+  /** 上一次渲染出的中间图：格式/质量/倍率变了只需要重编码，不必重画 */
+  let probe: { canvas: HTMLCanvasElement; scale: number } | null = null;
+  let pixelsDirty = true;
 
-  function schedule(): void {
-    window.clearTimeout(timer);
-    timer = window.setTimeout(() => {
+  /** 背景变了才需要真正重画像素 */
+  function requestRender(): void {
+    pixelsDirty = true;
+    updateSizeLine();
+    window.clearTimeout(renderTimer);
+    renderTimer = window.setTimeout(() => {
       void renderPreview();
-    }, 160);
+    }, 140);
+  }
+
+  /** 只动格式 / 质量 / 倍率：像素没变，复用中间图重编码，拖动滑条也能实时跟手 */
+  function requestEstimate(): void {
+    updateSizeLine();
+    if (pixelsDirty || !probe) {
+      requestRender();
+      return;
+    }
+    const my = ++token;
+    window.clearTimeout(encodeTimer);
+    encodeTimer = window.setTimeout(() => {
+      void encodeEstimate(my);
+    }, 40);
   }
 
   function options(): ExportOptions {
@@ -169,32 +205,57 @@ export function openExportDialog(doc: Doc): void {
     return doc.canvas.background;
   }
 
+  /** 输出像素只跟倍率有关，同步刷新，不必等渲染 */
+  function updateSizeLine(): void {
+    const w = Math.round(bounds.w * state.scale);
+    const hh = Math.round(bounds.h * state.scale);
+    sizeLine.textContent = `输出像素 ${w} × ${hh}（画布 ${Math.round(bounds.w)} × ${Math.round(bounds.h)}）`;
+  }
+
+  /** 中间图按当前格式/质量编码，再按像素数折算到目标倍率 */
+  function estimateText(size: number, probeScale: number): string {
+    return `≈ ${fmtBytes(Math.round(size * (state.scale / probeScale) ** 2))}`;
+  }
+
+  async function encodeEstimate(my: number): Promise<void> {
+    const p = probe;
+    if (!p || my !== token) return;
+    try {
+      const blob = await canvasToBlob(p.canvas, state.format, state.quality);
+      if (my !== token) return;
+      estimate.textContent = estimateText(blob.size, p.scale);
+    } catch {
+      if (my !== token) return;
+      estimate.textContent = '—';
+    }
+  }
+
   async function renderPreview(): Promise<void> {
     const my = ++token;
     try {
-      const probe = await renderDoc(doc, { ...options(), scale: 1 }, bgOverride());
-      const w = Math.round(bounds.w * state.scale);
-      const hh = Math.round(bounds.h * state.scale);
-      sizeLine.textContent = `输出像素 ${w} × ${hh}（画布 ${Math.round(bounds.w)} × ${Math.round(bounds.h)}）`;
+      // 中间图按固定上限渲染：既够看清构图，编码一次也不会卡住滑条
+      const probeScale = Math.min(1, PROBE_MAX / Math.max(bounds.w, bounds.h, 1));
+      const rendered = await renderDoc(doc, { ...options(), scale: probeScale }, bgOverride());
       if (my !== token) return;
+      pixelsDirty = false;
 
-      const fitScale = Math.min(1, 520 / Math.max(1, probe.width));
-      const preview = probe.canvas;
+      const fitScale = Math.min(1, PREVIEW_WIDTH / Math.max(1, rendered.width));
       const host = h('canvas', { class: 'preview__bitmap' });
-      host.width = Math.max(1, Math.round(preview.width * fitScale));
-      host.height = Math.max(1, Math.round(preview.height * fitScale));
+      host.width = Math.max(1, Math.round(rendered.width * fitScale));
+      host.height = Math.max(1, Math.round(rendered.height * fitScale));
       const ctx = host.getContext('2d');
       if (ctx) {
         ctx.imageSmoothingQuality = 'high';
-        ctx.drawImage(preview, 0, 0, host.width, host.height);
+        ctx.drawImage(rendered.canvas, 0, 0, host.width, host.height);
       }
       previewCanvasHost.replaceChildren(host);
       previewMeta.textContent = `预览按 ${Math.round(fitScale * 100)}% 缩放，仅示意构图`;
+      updateSizeLine();
 
-      const blob = await canvasToBlob(host, state.format, state.quality);
+      const blob = await canvasToBlob(rendered.canvas, state.format, state.quality);
       if (my !== token) return;
-      const ratio = (1 / (fitScale * fitScale)) ** 0.85 * (state.scale * state.scale);
-      estimate.textContent = `≈ ${fmtBytes(Math.round(blob.size * Math.max(0.02, ratio)))}`;
+      probe = { canvas: rendered.canvas, scale: probeScale };
+      estimate.textContent = estimateText(blob.size, probeScale);
     } catch (err) {
       if (my !== token) return;
       sizeLine.textContent = (err as Error).message;
@@ -209,13 +270,13 @@ export function openExportDialog(doc: Doc): void {
     copyBtn.disabled = true;
     try {
       const { canvas } = await renderDoc(doc, options(), bgOverride());
-      const blob = await canvasToBlob(canvas, state.format, state.quality);
       if (mode === 'copy') {
-        const item = new ClipboardItem({ [blob.type]: blob });
-        await navigator.clipboard.write([item]);
-        toast('已复制到剪贴板', 'ok');
+        // 剪贴板只认 PNG，JPG/WebP 的 mime 会被浏览器拒绝（Type not supported for write）
+        await copyCanvasToClipboard(canvas);
+        toast(state.format === 'png' ? '已复制 PNG 到剪贴板' : '已复制到剪贴板（剪贴板仅支持 PNG）', 'ok', 3000);
         return;
       }
+      const blob = await canvasToBlob(canvas, state.format, state.quality);
       const filename = state.name || suggestedName(doc, state.format, canvas.width, canvas.height);
       const result = await saveBlob(blob, filename.endsWith(`.${ext(state.format)}`) ? filename : `${filename}.${ext(state.format)}`);
       toast(result === 'saved' ? `已保存 ${filename}` : `已开始下载 ${filename}`, 'ok', 3200);
@@ -231,6 +292,7 @@ export function openExportDialog(doc: Doc): void {
     }
   }
 
+  updateSizeLine();
   void renderPreview();
 }
 

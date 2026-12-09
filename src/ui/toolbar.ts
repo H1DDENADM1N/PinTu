@@ -9,6 +9,8 @@ export interface ToolbarActions {
   onHelp: () => void;
 }
 
+const GITHUB_URL = 'https://github.com/H1DDENADM1N/PinTu';
+
 export function createToolbar(store: Store, actions: ToolbarActions): { el: HTMLElement; refresh: () => void } {
   const nameInput = h('input', {
     class: 'doc-name',
@@ -41,6 +43,7 @@ export function createToolbar(store: Store, actions: ToolbarActions): { el: HTML
       'div',
       { class: 'topbar__right' },
       iconButton('bulb', '快捷键与说明', () => actions.onHelp()),
+      githubLink(),
       h('span', { class: 'divider' }),
       button('导入图片', { icon: 'image', onClick: () => actions.onImport() }),
       button('打开', { icon: 'upload', onClick: () => actions.onOpenProject(), title: '打开 .pintu.json 工程' }),
@@ -58,6 +61,21 @@ export function createToolbar(store: Store, actions: ToolbarActions): { el: HTML
   store.subscribe(refresh);
   refresh();
   return { el: root, refresh };
+}
+
+function githubLink(): HTMLAnchorElement {
+  return h(
+    'a',
+    {
+      class: 'icon-btn icon-btn--link',
+      href: GITHUB_URL,
+      target: '_blank',
+      rel: 'noopener noreferrer',
+      title: 'GitHub 仓库：H1DDENADM1N/PinTu',
+      'aria-label': '在 GitHub 上打开 Pintu 项目源码',
+    },
+    icon('github', 16),
+  );
 }
 
 function logoMark(): string {
