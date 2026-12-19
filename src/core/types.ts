@@ -57,10 +57,14 @@ export interface CanvasConfig {
   /** 宽度跟随内容：内容超出时向右扩展 */
   autoWidth: boolean;
   autoHeight: boolean;
-  /** 宽度自适应时的最小画布宽度 */
+  /** 宽度自适应时的最小画布宽度（随实际画布尺寸同步，面板显示的就是它） */
   minWidth: number;
-  /** 高度自适应时的最小画布高度 */
+  /** 宽度自适应时的下限基线（用户手动设定的最小宽度；内容撑大画布不会改它，回缩时用它兜底） */
+  minWidthFloor?: number;
+  /** 高度自适应时的最小画布高度（随实际画布尺寸同步，面板显示的就是它） */
   minHeight: number;
+  /** 高度自适应时的下限基线（用户手动设定的最小高度；内容撑大画布不会改它，回缩时用它兜底） */
+  minHeightFloor?: number;
   height: number;
   /** null 表示透明 */
   background: string | null;
@@ -103,6 +107,13 @@ export function uid(prefix = 'img'): string {
     .slice(2, 6)}`;
 }
 
+/** 画布/单元格的最小安全尺寸：避免排到个位数像素甚至负数 */
+export const MIN_CANVAS_SIZE = 16;
+export const MIN_FRAME_SIZE = 16;
+/** 新建文档默认的最小画布宽/高 */
+export const DEFAULT_MIN_WIDTH = 1080;
+export const DEFAULT_MIN_HEIGHT = 600;
+
 export function createDoc(): Doc {
   return {
     version: 1,
@@ -111,8 +122,11 @@ export function createDoc(): Doc {
       width: 1080,
       autoWidth: true,
       autoHeight: true,
-      minWidth: 1080,
-      minHeight: 600,
+      minWidth: DEFAULT_MIN_WIDTH,
+      minHeight: DEFAULT_MIN_HEIGHT,
+      // 自适应下限基线默认只到最小安全尺寸：移动图片/内容收缩时画布可以跌破默认的 1080×600
+      minWidthFloor: MIN_CANVAS_SIZE,
+      minHeightFloor: MIN_CANVAS_SIZE,
       height: 1080,
       background: null,
       padding: 0,
@@ -144,4 +158,13 @@ export function modeLabel(m: LayoutMode): string {
 
 export function isLayoutMode(m: LayoutMode): boolean {
   return m !== 'free';
+}
+
+/**
+ * 是否允许自由摆放（拖动移动、缩放、旋转）。
+ * 自由模式始终允许；自动排列模式下只在关闭「防止遮挡」后允许——此时拖图不再换序，
+ * 而是像自由模式一样跟着指针走、可以互相叠放；重新打开开关会回到排版结果。
+ */
+export function allowsFreeTransform(doc: Pick<Doc, 'mode' | 'avoidOverlap'>): boolean {
+  return doc.mode === 'free' || doc.avoidOverlap === false;
 }

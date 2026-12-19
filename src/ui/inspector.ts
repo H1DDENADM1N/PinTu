@@ -18,7 +18,7 @@ import {
   type AlignKind,
 } from '../app/commands';
 import type { Store } from '../app/store';
-import { DEFAULT_STYLE, type ItemStyle, type LayoutMode } from '../core/types';
+import { DEFAULT_STYLE, MIN_CANVAS_SIZE, type ItemStyle, type LayoutMode } from '../core/types';
 import {
   button,
   colorBox,
@@ -211,7 +211,7 @@ export function createInspector(store: Store, actions: InspectorActions): { el: 
     const width = numberBox({
       label: doc.canvas.autoWidth ? '最小宽度' : '画布宽',
       value: doc.canvas.autoWidth ? doc.canvas.minWidth : doc.canvas.width,
-      min: 200,
+      min: MIN_CANVAS_SIZE,
       max: 20000,
       step: 10,
       onChange: (v) => setCanvas(store, doc.canvas.autoWidth ? { minWidth: v } : { width: v }),
@@ -220,7 +220,7 @@ export function createInspector(store: Store, actions: InspectorActions): { el: 
     const height = numberBox({
       label: doc.canvas.autoHeight ? '最小高度' : '画布高',
       value: doc.canvas.autoHeight ? doc.canvas.minHeight : doc.canvas.height,
-      min: 200,
+      min: MIN_CANVAS_SIZE,
       max: 20000,
       step: 10,
       onChange: (v) => setCanvas(store, doc.canvas.autoHeight ? { minHeight: v } : { height: v }),

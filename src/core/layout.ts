@@ -1,5 +1,23 @@
 import { centerCrop, clamp, fitInside, rect, rotatedBounds, unionRect } from './geometry';
-import type { Doc, ImageItem, LayoutMode, Rect } from './types';
+import {
+  DEFAULT_MIN_HEIGHT,
+  DEFAULT_MIN_WIDTH,
+  MIN_CANVAS_SIZE,
+  MIN_FRAME_SIZE,
+  type Doc,
+  type ImageItem,
+  type LayoutMode,
+  type Rect,
+} from './types';
+
+/**
+ * 自适应轴的下限基线：只接受用户明确设定的有效下限，其余一律回落到最小安全尺寸，
+ * 默认值不再把画布卡在 1080×600。
+ */
+function resolveFloor(raw: number | undefined): number {
+  if (typeof raw === 'number' && Number.isFinite(raw) && raw >= MIN_CANVAS_SIZE) return raw;
+  return MIN_CANVAS_SIZE;
+}
 
 export interface LayoutResult {
   frames: Map<string, Rect>;
@@ -55,11 +73,31 @@ export function computeLayout(doc: Doc): LayoutResult {
   const crops = new Map<string, Rect>();
   const items = doc.items.filter((i) => !i.hidden);
   const { padding: p, gap: g, autoWidth, autoHeight } = doc.canvas;
-  // 自适应那条轴的尺寸由内容决定，用户可调的只有「最小宽度/高度」
-  const cw = Math.max(1, autoWidth ? doc.canvas.minWidth ?? doc.canvas.width : doc.canvas.width);
-  const fixedH = Math.max(1, autoHeight ? doc.canvas.minHeight ?? doc.canvas.height : doc.canvas.height);
-  const contentW = Math.max(1, cw - p * 2);
   const mode: LayoutMode = doc.mode;
+  // 自适应排版直接以当前画布尺寸为基准（minWidth/minHeight 与它同步），移动图片/改间距后能继续收缩
+  let cw = Math.max(1, doc.canvas.width);
+  // 各模式的最小可用宽度：保证单元格/图片不会因为间距、内边距或很小的下限被压成个位数甚至负数
+  if (autoWidth && items.length) {
+    let need = MIN_CANVAS_SIZE;
+    if (mode === 'grid') {
+      const cols = clamp(Math.round(doc.grid.cols), 1, 24);
+      const aspect = clamp(doc.grid.aspect, 0.2, 5);
+      need = Math.max(need, p * 2 + g * (cols - 1) + cols * MIN_FRAME_SIZE * Math.max(1, aspect));
+    } else if (mode === 'masonry') {
+      const cols = clamp(Math.round(doc.masonry.cols), 1, 12);
+      const maxAspect = Math.max(...items.map(aspectOf));
+      need = Math.max(need, p * 2 + g * (cols - 1) + cols * MIN_FRAME_SIZE * Math.max(1, maxAspect));
+    } else if (mode === 'hstrip') {
+      const sumAspect = items.reduce((s, it) => s + aspectOf(it), 0);
+      need = Math.max(need, p * 2 + g * (items.length - 1) + sumAspect * MIN_FRAME_SIZE);
+    } else if (mode === 'vstrip') {
+      const maxAspect = Math.max(...items.map(aspectOf));
+      need = Math.max(need, p * 2 + MIN_FRAME_SIZE * Math.max(1, maxAspect));
+    }
+    cw = Math.max(cw, need);
+  }
+  const fixedH = Math.max(1, doc.canvas.height);
+  const contentW = Math.max(1, cw - p * 2);
   let contentH = 0;
 
   /** 收尾：autoWidth 时把画布向右扩到能装下最右内容 */
@@ -92,9 +130,10 @@ export function computeLayout(doc: Doc): LayoutResult {
   }
 
   if (mode === 'hstrip') {
+    if (!items.length) return finish(autoHeight ? p * 2 : fixedH);
     const n = items.length;
-    if (!n) return finish(autoHeight ? p * 2 : fixedH);
     const sumAspect = items.reduce((s, it) => s + aspectOf(it), 0);
+    // 横拼总宽 = 最小宽度，间距占用同一宽度预算；上方已按最小单元尺寸兜底，不会塌到 1~2px
     const h = Math.max(1, (contentW - g * (n - 1)) / Math.max(1e-6, sumAspect));
     let x = p;
     for (const it of items) {
@@ -206,7 +245,7 @@ export function visualOrder(items: ImageItem[]): ImageItem[] {
 export function packFrames(doc: Doc, order: ImageItem[] = doc.items): Map<string, Rect> {
   const gap = Math.max(0, doc.canvas.gap);
   const pad = Math.max(0, doc.canvas.padding);
-  const limit = Math.max(1, (doc.canvas.autoWidth ? doc.canvas.minWidth ?? doc.canvas.width : doc.canvas.width) - pad * 2);
+  const limit = Math.max(1, doc.canvas.width - pad * 2);
   const out = new Map<string, Rect>();
   let x = pad;
   let y = pad;
@@ -250,11 +289,26 @@ export function contentSize(doc: Doc): { width: number; height: number } {
 
 /** 把画布尺寸同步到内容（只处理开了自适应的那条轴） */
 export function syncAutoSize(doc: Doc): void {
-  const { autoWidth, autoHeight } = doc.canvas;
+  const c = doc.canvas;
+  const { autoWidth, autoHeight } = c;
   if (!autoWidth && !autoHeight) return;
   const size = contentSize(doc);
-  if (autoWidth) doc.canvas.width = Math.max(Math.max(1, doc.canvas.minWidth ?? 1), size.width);
-  if (autoHeight) doc.canvas.height = Math.max(Math.max(1, doc.canvas.minHeight ?? 1), size.height);
+  if (autoWidth) {
+    // 默认下限只到 16px：内容收缩时画布与 minWidth 一起变小，不被最初的 1080 卡住；
+    // 只有用户手动设定的下限基线（minWidthFloor）才会拦住继续收缩。
+    const floor = resolveFloor(c.minWidthFloor);
+    c.minWidthFloor = floor;
+    const w = Math.max(floor, size.width);
+    c.width = w;
+    c.minWidth = w;
+  }
+  if (autoHeight) {
+    const floor = resolveFloor(c.minHeightFloor);
+    c.minHeightFloor = floor;
+    const h = Math.max(floor, size.height);
+    c.height = h;
+    c.minHeight = h;
+  }
 }
 
 export function applyLayout(doc: Doc): LayoutResult {
@@ -278,5 +332,39 @@ export function contentRectOf(doc: Doc): Rect {
     Math.max(1, doc.canvas.width - doc.canvas.padding * 2),
     Math.max(1, res.height - doc.canvas.padding * 2),
   );
+}
+
+/**
+ * 修复被极端最小宽高污染过的文档：自适应轴尺寸掉到安全下限以下时，
+ * 把下限恢复到默认值并按当前模式重排，避免所有模式都塌成几个像素。
+ */
+export function repairTinyCanvas(doc: Doc): boolean {
+  const c = doc.canvas;
+  const badW =
+    c.autoWidth &&
+    (c.width < MIN_CANVAS_SIZE ||
+      c.minWidth < MIN_CANVAS_SIZE ||
+      (c.minWidthFloor !== undefined && c.minWidthFloor < MIN_CANVAS_SIZE));
+  const badH =
+    c.autoHeight &&
+    (c.height < MIN_CANVAS_SIZE ||
+      c.minHeight < MIN_CANVAS_SIZE ||
+      (c.minHeightFloor !== undefined && c.minHeightFloor < MIN_CANVAS_SIZE));
+  if (!badW && !badH) return false;
+  if (badW) {
+    const target = c.width >= MIN_CANVAS_SIZE ? Math.round(c.width) : DEFAULT_MIN_WIDTH;
+    c.width = target;
+    c.minWidth = target;
+    c.minWidthFloor = MIN_CANVAS_SIZE;
+  }
+  if (badH) {
+    const target = c.height >= MIN_CANVAS_SIZE ? Math.round(c.height) : DEFAULT_MIN_HEIGHT;
+    c.height = target;
+    c.minHeight = target;
+    c.minHeightFloor = MIN_CANVAS_SIZE;
+  }
+  if (doc.mode === 'free') syncAutoSize(doc);
+  else applyLayout(doc);
+  return true;
 }
 

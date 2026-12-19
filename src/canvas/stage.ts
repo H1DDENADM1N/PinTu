@@ -14,11 +14,10 @@ import {
   unionRect,
   rotatedBounds,
 } from '../core/geometry';
-import { computeLayout } from '../core/layout';
 import { dominantAxis, pushApartItems } from '../core/push';
 import { snapMove, snapResize, snapResizeDelta, type SnapContext } from '../core/snap';
 import { clampRadius, squirclePath } from '../core/squircle';
-import type { Doc, ImageItem, Rect as IRect } from '../core/types';
+import { allowsFreeTransform, type Doc, type ImageItem, type Rect as IRect } from '../core/types';
 
 export type HandleId = 'nw' | 'n' | 'ne' | 'e' | 'se' | 's' | 'sw' | 'w';
 export type CursorMode = 'select' | 'crop' | 'hand';
@@ -184,40 +183,44 @@ export class Stage {
     this.onViewChange?.();
   }
 
+  /** 画布在屏幕上的实际尺寸（自适应同步后的 canvas 宽高，含最小尺寸） */
+  private canvasDims(): { w: number; h: number } {
+    const c = this.store.doc.canvas;
+    return { w: Math.max(1, c.width), h: Math.max(1, c.height) };
+  }
+
   fitView(): void {
-    const b = this.store.doc;
-    const layout = computeLayout(b);
+    const { w: cw, h: ch } = this.canvasDims();
     const pad = 64;
-    const w = Math.max(100, layout.width + pad * 2);
-    const h = Math.max(100, layout.height + pad * 2);
+    const w = Math.max(100, cw + pad * 2);
+    const h = Math.max(100, ch + pad * 2);
     const hostW = this.host.clientWidth || 800;
     const hostH = this.host.clientHeight || 600;
     const scale = clamp(Math.min(hostW / w, hostH / h), 0.05, 4);
     this.view = {
       scale,
-      x: (hostW - layout.width * scale) / 2,
-      y: (hostH - layout.height * scale) / 2,
+      x: (hostW - cw * scale) / 2,
+      y: (hostH - ch * scale) / 2,
     };
     this.applyView();
   }
 
   /** 保持当前缩放，把画布重新居中（画布尺寸变化后调用） */
   centerView(): void {
-    const layout = computeLayout(this.store.doc);
+    const { w: cw, h: ch } = this.canvasDims();
     const hostW = this.host.clientWidth || 800;
     const hostH = this.host.clientHeight || 600;
-    this.view.x = (hostW - layout.width * this.view.scale) / 2;
-    this.view.y = (hostH - layout.height * this.view.scale) / 2;
+    this.view.x = (hostW - cw * this.view.scale) / 2;
+    this.view.y = (hostH - ch * this.view.scale) / 2;
     this.applyView();
   }
 
   /** 画布尺寸变化后重新取景：装得下就居中，装不下就整体缩放到可见 */
   reframe(): void {
-    const layout = computeLayout(this.store.doc);
+    const { w: cw, h: ch } = this.canvasDims();
     const hostW = this.host.clientWidth || 800;
     const hostH = this.host.clientHeight || 600;
-    const fits =
-      layout.width * this.view.scale <= hostW - 24 && layout.height * this.view.scale <= hostH - 24;
+    const fits = cw * this.view.scale <= hostW - 24 && ch * this.view.scale <= hostH - 24;
     if (fits) this.centerView();
     else this.fitView();
   }
@@ -252,14 +255,14 @@ export class Stage {
 
   render(): void {
     const doc = this.store.doc;
-    const layout = computeLayout(doc);
     if (doc.canvas.background) {
       this.paper.fill = doc.canvas.background;
     } else {
       this.paper.fill = 'rgba(255,255,255,0.03)';
     }
-    this.paper.width = layout.width;
-    this.paper.height = layout.height;
+    const { w, h } = this.canvasDims();
+    this.paper.width = w;
+    this.paper.height = h;
 
     const alive = new Set<string>();
     for (const item of doc.items) {
@@ -438,8 +441,8 @@ export class Stage {
     });
     this.selectionUI.add(outline);
 
-    // 自动排列模式下尺寸和角度由布局决定，不画变换把手（画了也拖不动）
-    const transformable = this.store.doc.mode === 'free';
+    // 自动排列模式下尺寸和角度由布局决定，不画变换把手（关闭「防止遮挡」后允许自由摆放）
+    const transformable = allowsFreeTransform(doc);
     for (const h of transformable ? handles : []) {
       this.selectionUI.add(
         new Rect({
@@ -487,12 +490,11 @@ export class Stage {
   private drawGuides(gx: number[], gy: number[], marks: Array<[number, number, number, number]>): void {
     this.guidesUI.removeAll();
     const k = this.scaleComp();
-    const doc = this.store.doc;
-    const layout = computeLayout(doc);
+    const { w: cw, h: ch } = this.canvasDims();
     for (const x of gx) {
       this.guidesUI.add(
         new Line({
-          points: [x, -layout.height, x, layout.height * 2],
+          points: [x, -ch, x, ch * 2],
           stroke: '#ffd166',
           strokeWidth: 1 * k,
           hittable: false,
@@ -502,7 +504,7 @@ export class Stage {
     for (const y of gy) {
       this.guidesUI.add(
         new Line({
-          points: [-layout.width, y, layout.width * 2, y],
+          points: [-cw, y, cw * 2, y],
           stroke: '#ffd166',
           strokeWidth: 1 * k,
           hittable: false,
@@ -528,15 +530,15 @@ export class Stage {
     if (!item) return;
     const f = item.frame;
     const k = this.scaleComp();
-    const layout = computeLayout(doc);
+    const { w: cw, h: ch } = this.canvasDims();
     // 变淡一些：裁剪时还要能看到/对齐旁边的图片
     const dim = { fill: 'rgba(8,10,14,0.34)', hittable: false, origin: 'center' as const };
     // 四块遮罩
     const rects: IRect[] = [
-      rect(-layout.width, -layout.height, layout.width * 3, f.y + layout.height),
-      rect(-layout.width, f.y + f.h, layout.width * 3, layout.height * 2),
-      rect(-layout.width, f.y, f.x + layout.width, f.h),
-      rect(f.x + f.w, f.y, layout.width * 2, f.h),
+      rect(-cw, -ch, cw * 3, f.y + ch),
+      rect(-cw, f.y + f.h, cw * 3, ch * 2),
+      rect(-cw, f.y, f.x + cw, f.h),
+      rect(f.x + f.w, f.y, cw * 2, f.h),
     ];
     for (const r of rects) {
       this.cropUI.add(new Rect({ ...dim, x: r.x, y: r.y, width: r.w, height: r.h }));
@@ -613,6 +615,7 @@ export class Stage {
   }
 
   private hitHandle(world: { x: number; y: number }): HandleId | 'rotate' | null {
+    if (!allowsFreeTransform(this.store.doc)) return null;
     const sel = this.store.selectedItems.filter((i) => !i.hidden);
     if (!sel.length || this.cropId) return null;
     const single = sel.length === 1;
@@ -643,16 +646,19 @@ export class Stage {
 
   private snapContext(exclude: Set<string>): SnapContext {
     const doc = this.store.doc;
-    const layout = computeLayout(doc);
+    const { w, h } = this.canvasDims();
     const others = doc.items
       .filter((i) => !i.hidden && !exclude.has(i.id))
       .map((i) => rotatedBounds(i.frame, i.rotation));
     return {
       others,
-      canvas: rect(0, 0, layout.width, layout.height),
+      // 用实际画布尺寸（关闭防遮挡后内容可自由移动，画布会随内容自适应伸缩）
+      canvas: rect(0, 0, w, h),
       threshold: 8 / this.view.scale,
       thirds: true,
       spacing: true,
+      padding: Math.max(0, doc.canvas.padding || 0),
+      gap: Math.max(0, doc.canvas.gap || 0),
     };
   }
 
@@ -832,8 +838,8 @@ export class Stage {
       return;
     }
 
-    // 自动排列模式下尺寸/角度由布局决定，不提供变换把手，只允许换序
-    const handle = this.store.doc.mode === 'free' ? this.hitHandle(w) : null;
+    // 自由模式（或自动排列下关闭「防止遮挡」）才提供变换把手；否则只允许换序
+    const handle = this.hitHandle(w);
     if (handle) {
       const sel = this.store.selectedItems.filter((i) => !i.hidden);
       if (handle === 'rotate' && sel.length >= 1) {
@@ -885,7 +891,9 @@ export class Stage {
       } else if (!this.store.doc.selected.includes(item.id)) {
         this.store.select([item.id]);
       }
-      if (this.store.doc.mode !== 'free') {
+      // 自动排列且开启「防止遮挡」时：拖图 = 换序（位置由布局决定，不会叠在一起）。
+      // 关闭「防止遮挡」后改为自由拖动，允许叠放。
+      if (!allowsFreeTransform(this.store.doc)) {
         const order = this.store.doc.items.map((i) => i.id);
         const slots = new Map(this.store.doc.items.map((i) => [i.id, { ...i.frame }] as const));
         this.interaction = { kind: 'reorder', id: item.id, order, slots, last: order.indexOf(item.id) };
@@ -959,7 +967,7 @@ export class Stage {
         dx += snap.dx;
         dy += snap.dy;
       }
-      if (this.store.doc.mode === 'free') {
+      if (allowsFreeTransform(this.store.doc)) {
         // 不许越过外边距：位移停在「包围盒贴住外边框」处（右下交给自适应长画布）
         const pad = Math.max(0, this.store.doc.canvas.padding || 0);
         dx = Math.max(dx, Math.min(0, pad - b.x));

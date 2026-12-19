@@ -1,5 +1,4 @@
 import type { Store } from '../app/store';
-import { computeLayout } from '../core/layout';
 import { h, iconButton, segmented } from './kit';
 import type { CursorMode, Stage } from '../canvas/stage';
 
@@ -45,8 +44,8 @@ export function createStatusBar(store: Store, stage: Stage, actions: StatusBarAc
 
   const refresh = (): void => {
     const doc = store.doc;
-    const layout = computeLayout(doc);
-    sizeLabel.textContent = `${Math.round(layout.width)} × ${Math.round(layout.height)}`;
+    // 显示实际画布尺寸（自适应同步后的 canvas 宽高，自由摆放时随内容变化）
+    sizeLabel.textContent = `${Math.round(doc.canvas.width)} × ${Math.round(doc.canvas.height)}`;
     const sel = doc.selected.length;
     countLabel.textContent = sel ? `已选 ${sel} / ${doc.items.length}` : `${doc.items.length} 张`;
     zoomLabel.textContent = `${Math.round(stage.zoom * 100)}%`;

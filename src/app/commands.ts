@@ -1,7 +1,14 @@
 import { applyLayout, computeLayout, packFrames, syncAutoSize, visualOrder } from '../core/layout';
 import { cropToAspect, fitCropToFrame, resetCrop } from '../core/crop';
 import { pushApartItems } from '../core/push';
-import type { Doc, ImageItem, LayoutMode, Rect } from '../core/types';
+import {
+  allowsFreeTransform,
+  MIN_CANVAS_SIZE,
+  type Doc,
+  type ImageItem,
+  type LayoutMode,
+  type Rect,
+} from '../core/types';
 import { rect, rectEquals, rCX, rCY, rotatedBounds } from '../core/geometry';
 import type { Store } from './store';
 
@@ -98,13 +105,32 @@ export function setSpacing(store: Store, patch: { gap?: number; padding?: number
 export function setCanvas(store: Store, patch: Partial<Doc['canvas']>): void {
   store.commit((doc) => {
     // 非自由模式的自适应是强制的，忽略关闭请求
-    const guarded = doc.mode === 'free' ? patch : { ...patch, autoWidth: true, autoHeight: true };
+    const guarded: Partial<Doc['canvas']> = doc.mode === 'free' ? { ...patch } : { ...patch, autoWidth: true, autoHeight: true };
     // 打开自适应时把当前尺寸收作下限，避免画面突然改大小
     if (patch.autoWidth === true && patch.minWidth === undefined) {
-      doc.canvas.minWidth = Math.max(200, Math.round(doc.canvas.width));
+      const v = Math.max(MIN_CANVAS_SIZE, Math.round(doc.canvas.width));
+      doc.canvas.minWidth = v;
+      doc.canvas.minWidthFloor = v;
+      guarded.minWidth = v;
     }
     if (patch.autoHeight === true && patch.minHeight === undefined) {
-      doc.canvas.minHeight = Math.max(200, Math.round(doc.canvas.height));
+      const v = Math.max(MIN_CANVAS_SIZE, Math.round(doc.canvas.height));
+      doc.canvas.minHeight = v;
+      doc.canvas.minHeightFloor = v;
+      guarded.minHeight = v;
+    }
+    // 手动调整最小宽/高：更新下限基线并同步成当前画布尺寸（自适应排版以它为准）
+    if (patch.minWidth !== undefined) {
+      const v = Math.max(MIN_CANVAS_SIZE, Math.round(patch.minWidth));
+      guarded.minWidth = v;
+      doc.canvas.minWidthFloor = v;
+      if (doc.canvas.autoWidth) guarded.width = v;
+    }
+    if (patch.minHeight !== undefined) {
+      const v = Math.max(MIN_CANVAS_SIZE, Math.round(patch.minHeight));
+      guarded.minHeight = v;
+      doc.canvas.minHeightFloor = v;
+      if (doc.canvas.autoHeight) guarded.height = v;
     }
     Object.assign(doc.canvas, guarded);
     if (doc.mode !== 'free') applyLayout(doc);
@@ -196,7 +222,10 @@ export function duplicateItems(store: Store, ids: string[]): void {
       });
     }
     doc.items.push(...copies);
-    if (doc.avoidOverlap !== false && doc.mode === 'free') {
+    if (doc.mode !== 'free') {
+      // 自动排列：开着防遮挡就重新排版放好副本；关掉则允许叠放（保持 +24 偏移）
+      if (doc.avoidOverlap !== false) applyLayout(doc);
+    } else if (doc.avoidOverlap !== false) {
       pushApartItems(doc.items, copies.map((c) => c.id), { gap: gapOf(doc), minX: padOf(doc), minY: padOf(doc) });
     }
     doc.selected = copies.map((c) => c.id);
@@ -339,8 +368,8 @@ export function setRotation(store: Store, ids: string[], deg: number): void {
 export function nudge(store: Store, ids: string[], dx: number, dy: number): void {
   const set = new Set(ids);
   store.commit((doc) => {
-    // 自由模式下不许越过外边距，方向键同样受限
-    if (doc.mode === 'free') {
+    // 自由模式（或关闭「防止遮挡」后的自动排列）不许越过外边距，方向键同样受限
+    if (allowsFreeTransform(doc)) {
       const p = padOf(doc);
       let minX = Infinity;
       let minY = Infinity;
@@ -369,7 +398,7 @@ export function setFrame(store: Store, ids: string[], patch: Partial<Rect>, keep
       if (!set.has(item.id) || item.locked) continue;
       const f = item.frame;
       const next: Rect = { ...f };
-      const p0 = doc.mode === 'free' ? padOf(doc) : 0;
+      const p0 = allowsFreeTransform(doc) ? padOf(doc) : 0;
       if (patch.x !== undefined) next.x = Math.max(p0, patch.x);
       if (patch.y !== undefined) next.y = Math.max(p0, patch.y);
       if (patch.w !== undefined) next.w = Math.max(8, patch.w);
@@ -498,12 +527,15 @@ export function cropAspect(store: Store, id: string, aspect: number | null): voi
 
 /* ───────────────────────────── 选择 ───────────────────────────── */
 
-/** 开关「防止遮挡」：打开时立即把当前已有的重叠推开 */
+/** 开关「防止遮挡」：打开时立即把当前已有的重叠推开；关闭后各模式都允许叠放 */
 export function setAvoidOverlap(store: Store, on: boolean): void {
   store.commit((doc) => {
     if (doc.avoidOverlap === on) return;
     doc.avoidOverlap = on;
-    if (on) applySpacingFree(doc);
+    if (!on) return;
+    // 自由模式按间距把重叠摊开；自动排列模式直接回到排版结果（同样无重叠）
+    if (doc.mode === 'free') applySpacingFree(doc);
+    else applyLayout(doc);
   }, 'layout');
 }
 

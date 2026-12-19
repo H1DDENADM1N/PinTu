@@ -1,5 +1,30 @@
-import { isLayoutMode, type Doc, type ImageItem } from '../core/types';
+import {
+  DEFAULT_MIN_HEIGHT,
+  DEFAULT_MIN_WIDTH,
+  MIN_CANVAS_SIZE,
+  isLayoutMode,
+  type Doc,
+  type ImageItem,
+} from '../core/types';
+import { repairTinyCanvas } from '../core/layout';
 import { urlToDataUrl } from './imageCache';
+
+/** 旧版本把默认 1080×600 写进了下限基线，载入时改成最小安全值，允许自适应继续收缩 */
+function migrateLegacyFloors(doc: Doc): void {
+  const c = doc.canvas;
+  if (c.minWidthFloor === undefined || c.minWidthFloor === DEFAULT_MIN_WIDTH) c.minWidthFloor = MIN_CANVAS_SIZE;
+  if (c.minHeightFloor === undefined || c.minHeightFloor === DEFAULT_MIN_HEIGHT) c.minHeightFloor = MIN_CANVAS_SIZE;
+  if (typeof c.minWidthFloor !== 'number' || !Number.isFinite(c.minWidthFloor) || c.minWidthFloor < MIN_CANVAS_SIZE) {
+    c.minWidthFloor = MIN_CANVAS_SIZE;
+  }
+  if (
+    typeof c.minHeightFloor !== 'number' ||
+    !Number.isFinite(c.minHeightFloor) ||
+    c.minHeightFloor < MIN_CANVAS_SIZE
+  ) {
+    c.minHeightFloor = MIN_CANVAS_SIZE;
+  }
+}
 
 const DB_NAME = 'pintu';
 const DB_VERSION = 1;
@@ -95,6 +120,8 @@ export async function loadAuto(): Promise<AutoSnap | null> {
     selected: [],
     avoidOverlap: raw.doc.avoidOverlap !== false,
   };
+  migrateLegacyFloors(doc);
+  repairTinyCanvas(doc);
   return { doc, updatedAt: raw.updatedAt, missing };
 }
 
@@ -162,7 +189,11 @@ export async function jsonToDoc(text: string): Promise<{ doc: Doc; dropped: numb
       width: raw.canvas?.width ?? 1200,
       autoWidth: raw.canvas?.autoWidth ?? true,
       minWidth: raw.canvas?.minWidth ?? 1080,
+      minWidthFloor:
+        typeof raw.canvas?.minWidthFloor === 'number' ? raw.canvas.minWidthFloor : MIN_CANVAS_SIZE,
       minHeight: raw.canvas?.minHeight ?? 600,
+      minHeightFloor:
+        typeof raw.canvas?.minHeightFloor === 'number' ? raw.canvas.minHeightFloor : MIN_CANVAS_SIZE,
       autoHeight: raw.canvas?.autoHeight ?? true,
       height: raw.canvas?.height ?? 1200,
       background: raw.canvas?.background ?? null,
@@ -192,5 +223,7 @@ export async function jsonToDoc(text: string): Promise<{ doc: Doc; dropped: numb
     }
   }
   doc.items = checked;
+  migrateLegacyFloors(doc);
+  repairTinyCanvas(doc);
   return { doc, dropped };
 }

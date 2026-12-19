@@ -14,6 +14,10 @@ export interface SnapContext {
   thirds?: boolean;
   /** 是否做等距提示 */
   spacing?: boolean;
+  /** 画布外边距：图片边缘吸附到内缩 padding 的边界 */
+  padding?: number;
+  /** 排列间距：与相邻图保持 gap 时吸附并显示间距标记 */
+  gap?: number;
 }
 
 export interface SnapResult {
@@ -36,12 +40,17 @@ const EPS = 0.5;
 
 function canvasLines(ctx: SnapContext, axis: Axis): Array<{ v: number; p: number }> {
   const c = ctx.canvas;
+  const pad = Math.max(0, ctx.padding ?? 0);
   if (axis === 'x') {
     const list = [
       { v: c.x, p: 3 },
       { v: rCX(c), p: 2 },
       { v: rRight(c), p: 3 },
     ];
+    // 外边距内边界：拖到留白线时吸附并画参考线（优先级高于最外沿）
+    if (pad > 0 && pad * 2 < c.w) {
+      list.push({ v: c.x + pad, p: 4 }, { v: rRight(c) - pad, p: 4 });
+    }
     if (ctx.thirds) list.push({ v: c.x + c.w / 3, p: 1 }, { v: c.x + (c.w * 2) / 3, p: 1 });
     return list;
   }
@@ -50,6 +59,9 @@ function canvasLines(ctx: SnapContext, axis: Axis): Array<{ v: number; p: number
     { v: rCY(c), p: 2 },
     { v: rBottom(c), p: 3 },
   ];
+  if (pad > 0 && pad * 2 < c.h) {
+    list.push({ v: c.y + pad, p: 4 }, { v: rBottom(c) - pad, p: 4 });
+  }
   if (ctx.thirds) list.push({ v: c.y + c.h / 3, p: 1 }, { v: c.y + (c.h * 2) / 3, p: 1 });
   return list;
 }
@@ -160,6 +172,48 @@ function equalSpacing(
   return null;
 }
 
+/**
+ * 按画布「间距」吸附到相邻图旁边：与邻居留出正好 gap 的距离并画出间距标记。
+ * 等距吸附需要两张参考图才能推断间距，这里补上只有一张邻居、或邻居只是散放时的情形。
+ */
+function gapSpacing(
+  r: Rect,
+  ctx: SnapContext,
+  axis: Axis,
+): { delta: number; marks: Array<[number, number, number, number]> } | null {
+  const gap = ctx.gap ?? 0;
+  if (!ctx.spacing || gap <= 0 || !ctx.others.length) return null;
+  const th = ctx.threshold;
+  let best: { delta: number; marks: Array<[number, number, number, number]> } | null = null;
+  const consider = (delta: number, mark: [number, number, number, number]): void => {
+    if (Math.abs(delta) > th + EPS) return;
+    if (!best || Math.abs(delta) < Math.abs(best.delta)) best = { delta, marks: [mark] };
+  };
+  for (const o of ctx.others) {
+    if (axis === 'x') {
+      // 仅在另一轴上有投影重叠的邻居才参与横向间距吸附
+      const top = Math.max(o.y, r.y);
+      const bottom = Math.min(rBottom(o), rBottom(r));
+      if (bottom <= top) continue;
+      const yMid = (top + bottom) / 2;
+      const rightTarget = rRight(o) + gap;
+      consider(rightTarget - r.x, [rRight(o), yMid, rightTarget, yMid]);
+      const leftEdge = o.x - gap;
+      consider(leftEdge - rRight(r), [leftEdge, yMid, o.x, yMid]);
+    } else {
+      const left = Math.max(o.x, r.x);
+      const right = Math.min(rRight(o), rRight(r));
+      if (right <= left) continue;
+      const xMid = (left + right) / 2;
+      const bottomTarget = rBottom(o) + gap;
+      consider(bottomTarget - r.y, [xMid, rBottom(o), xMid, bottomTarget]);
+      const topEdge = o.y - gap;
+      consider(topEdge - rBottom(r), [xMid, topEdge, xMid, o.y]);
+    }
+  }
+  return best;
+}
+
 /** 拖动吸附：返回需要施加的位移增量（世界像素）。 */
 export function snapMove(r: Rect, ctx: SnapContext): SnapResult {
   if (ctx.threshold <= 0) return { dx: 0, dy: 0, guidesX: [], guidesY: [], spacingMarks: [] };
@@ -182,14 +236,14 @@ export function snapMove(r: Rect, ctx: SnapContext): SnapResult {
   const spacingMarks: Array<[number, number, number, number]> = [];
 
   if (!hitX) {
-    const sp = equalSpacing(r, ctx, 'x');
+    const sp = equalSpacing(r, ctx, 'x') ?? gapSpacing(r, ctx, 'x');
     if (sp) {
       dx = sp.delta;
       spacingMarks.push(...sp.marks);
     }
   }
   if (!hitY) {
-    const sp = equalSpacing(r, ctx, 'y');
+    const sp = equalSpacing(r, ctx, 'y') ?? gapSpacing(r, ctx, 'y');
     if (sp) {
       dy = sp.delta;
       spacingMarks.push(...sp.marks);

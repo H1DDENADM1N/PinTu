@@ -163,7 +163,7 @@ describe('自动尺寸下限', () => {
     expect(doc.canvas.height).toBeGreaterThanOrEqual(doc.canvas.minHeight);
   });
 
-  it('默认最小尺寸是 1080×600，且导入后不被压小', () => {
+  it('默认初始最小尺寸是 1080×600，但自适应高度可随内容收缩到 600 以下', () => {
     const doc = createDoc();
     expect(doc.canvas.minWidth).toBe(1080);
     expect(doc.canvas.minHeight).toBe(600);
@@ -171,7 +171,8 @@ describe('自动尺寸下限', () => {
     doc.items = [item(), item()];
     applyLayout(doc);
     expect(doc.canvas.width).toBeGreaterThanOrEqual(1080);
-    expect(doc.canvas.height).toBeGreaterThanOrEqual(600);
+    expect(doc.canvas.height).toBeLessThan(600);
+    expect(doc.canvas.minHeight).toBe(doc.canvas.height);
   });
 });
 
@@ -193,6 +194,40 @@ describe('layout · strip', () => {
     expect(frameOf(doc, a).w).toBeCloseTo(h, 5);
     expect(frameOf(doc, b).w).toBeCloseTo(h * 2, 5);
     expect(computeLayout(doc).height).toBeCloseTo(h, 5);
+  });
+
+  it('横拼最小宽度不叠加间距，极大间距下也不会塌成个位数', () => {
+    const doc = createDoc();
+    doc.mode = 'hstrip';
+    doc.canvas.width = 800;
+    doc.canvas.minWidth = 800;
+    doc.canvas.height = 200;
+    doc.canvas.minHeight = 16;
+    doc.canvas.padding = 0;
+    doc.canvas.gap = 80;
+    doc.items = Array.from({ length: 4 }, () => item());
+    applyLayout(doc);
+    // 4 张方图、总宽 800、间距 3×80：行高 = (800-240)/4 = 140，画布宽严格等于 800 不额外叠加间距
+    expect(doc.items[0].frame.h).toBeCloseTo(140, 5);
+    expect(doc.canvas.width).toBeCloseTo(800, 5);
+    expect(doc.canvas.minWidth).toBeCloseTo(800, 5);
+    expect(doc.canvas.minHeight).toBe(doc.canvas.height);
+    expect(doc.canvas.minHeight).toBeGreaterThanOrEqual(140);
+
+    // 间距大到超过最小宽度：按最小单元格尺寸兜底撑宽画布，图片高度不低于 16
+    doc.canvas.gap = 500;
+    applyLayout(doc);
+    expect(doc.items[0].frame.h).toBeGreaterThanOrEqual(16);
+    expect(doc.canvas.height).toBeGreaterThanOrEqual(16);
+    expect(doc.canvas.minHeight).toBeGreaterThanOrEqual(16);
+    expect(doc.canvas.minWidth).toBeGreaterThanOrEqual(200);
+
+    // 再排一次不变
+    const before = doc.items.map((it) => [it.frame.x, it.frame.y, it.frame.w, it.frame.h]);
+    const widthBefore = doc.canvas.width;
+    applyLayout(doc);
+    expect(doc.items.map((it) => [it.frame.x, it.frame.y, it.frame.w, it.frame.h])).toEqual(before);
+    expect(doc.canvas.width).toBe(widthBefore);
   });
 
   it('纵拼逐张堆叠，高度随比例变化', () => {
